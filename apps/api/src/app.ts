@@ -26,8 +26,17 @@ import {
 } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { createCache } from './cache/cache.js';
+import {
+  commentCreated,
+  commentDeleted,
+  createCommentEventBus,
+  startEventId,
+  toSse,
+} from './events/comments.js';
 import { type Bear, BearSchema, BearsQuerySchema } from './models/bear.js';
 import {
+  type Comment,
+  COMMENTS_LIMIT_MAX,
   CommentPageSchema,
   CommentSchema,
   CommentsQuerySchema,
@@ -86,6 +95,7 @@ export type App = FastifyInstance<
 >;
 
 const SESSION_COOKIE = 'sid';
+const HEARTBEAT_MS = 15 * 1000;
 const BEAR_CACHE = { ttl: 60 * 1000, max: 500 }; // 60 s, at most 500 keys (q values / ids)
 const WIKIPEDIA_CACHE = { ttl: 10 * 60 * 1000, max: 1 }; // 10 min, only one key
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -305,6 +315,7 @@ export async function buildApp({
   });
 
   const commentService = createCommentService(app.repos.comments);
+  const commentEvents = createCommentEventBus();
 
   // ROUTES ---------------------------------------------------------------------------
 
@@ -429,10 +440,65 @@ export async function buildApp({
         authorId: user.id,
         text: req.body.text,
       });
+      commentEvents.publish(commentCreated(comment));
       return await reply
         .code(201)
         .header('Location', `/api/comments/${comment.id}`)
         .send(comment);
+    }
+  );
+
+  // Server-Sent Events: comment.created / comment.deleted for one bear, heartbeat every 15 s.
+  // A reconnecting client sends Last-Event-ID
+  app.get(
+    '/api/bears/:id/comments/stream',
+    { schema: { tags: ['comments'], params: BearParams } },
+    async (req, reply) => {
+      const bearId = req.params.id;
+      await requireBear(bearId);
+
+      const lastEventId = req.headers['last-event-id'];
+      let missed: Comment[] = [];
+      if (typeof lastEventId === 'string') {
+        try {
+          const page = await app.repos.comments.listByBear(bearId, {
+            limit: COMMENTS_LIMIT_MAX,
+            after: decodeCursor(lastEventId),
+          });
+          missed = page.items;
+        } catch {
+          // no catch-up für invalid Last-Event-ID
+        }
+      }
+
+      void reply.hijack(); // we write the response ourselves
+      const res = reply.raw;
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-store',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+        'x-request-id': req.id,
+      });
+      res.write('retry: 1000\n\n');
+      if (typeof lastEventId === 'string') {
+        for (const comment of missed) res.write(toSse(commentCreated(comment)));
+      } else {
+        // first connect: start id = now, after restart browser sends Last-Event-ID and gets every comment created since then
+        res.write(`event: ready\nid: ${startEventId()}\ndata: {}\n\n`);
+      }
+
+      const unsubscribe = commentEvents.subscribe((event) => {
+        if (event.bearId === bearId) res.write(toSse(event));
+      });
+      const heartbeat = setInterval(() => {
+        res.write(': heartbeat\n\n');
+      }, HEARTBEAT_MS);
+
+      req.raw.on('close', () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      });
     }
   );
 
@@ -457,6 +523,7 @@ export async function buildApp({
       assertCanDeleteComment(user, comment);
       if (!(await app.repos.comments.delete(comment.id)))
         throw new NotFoundError('Comment');
+      commentEvents.publish(commentDeleted(comment));
       return await reply.code(204).send();
     }
   );

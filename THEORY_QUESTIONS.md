@@ -37,6 +37,7 @@
 - [Playground 7](#playground-7)
   - [Task 1](#task-1--http-caching-with-etags)
   - [Task 2](#task-2--server-side-cache-for-the-upstream)
+  - [Task 3](#task-3--live-comments-with-server-sent-events)
 
 # Playground 1
 
@@ -1364,3 +1365,37 @@ curl -i -H 'If-None-Match: "<etag from above>"' http://localhost:8080/api/bears 
 - **Redis:** one shared cache for all instances – move there when there are several instances, the cache must survive restarts, or it gets too big for the process.
 - **Keys:** must be unique and complete across instances, e.g. with a prefix and version: `bears:v1:list:q=bear`, `bears:v1:id:u-arctos`. Everything that changes the response must be part of the key.
 - **Invalidation:** a `DEL` (or a version bump of the key prefix) in Redis reaches all instances at once. If an in-process cache is kept in front of Redis, instances must be told via pub/sub. Coalescing across instances needs a lock (e.g. `SET key NX PX`), otherwise each instance still makes one upstream call.
+
+## Task 3 – Live comments with Server-Sent Events
+
+### Compare polling, long polling, SSE and WebSockets and justify SSE for this case. What does ordering per entity mean, how does the server deal with a slow consumer (backpressure), and why does the in-process bus stop working with two API instances?
+
+#### Implementation in short
+- `GET /api/bears/:id/comments/stream` (`text/event-stream`), in-process bus `events/comments.ts` (`EventEmitter`). `POST` and `DELETE` publish `comment.created` / `comment.deleted`; the stream only forwards events of its bear.
+- Event id = cursor of the comment (`createdAt` + `id`, like the pagination cursor). On first connect the server sends `event: ready` with the id "now".
+- Heartbeat `: heartbeat` every 15 s; `retry: 1000` → the browser reconnects after 1 s.
+- Reconnect: the browser sends `Last-Event-ID`; the server loads all newer comments **from the DB** and sends them as `comment.created`. That is why catching up also works after an API restart (the in-process bus is empty then).
+- React: `subscribeToComments` (`EventSource`) in `Comments.tsx`; already known ids are skipped (own comment arrives via POST response and via the stream).
+- Limitation: deletes that happen while a client is disconnected are not replayed (deleted rows are gone from the DB); the next reload shows the correct list. A small events table would fix that.
+
+#### Polling vs. long polling vs. SSE vs. WebSockets
+| | How | Pros | Cons |
+|---|---|---|---|
+| Polling | client asks every n seconds | trivial, works everywhere | delay up to n s, many empty requests |
+| Long polling | request stays open until there is news, then a new request | near real time with plain HTTP | one request per event, reconnect logic by hand |
+| SSE | one long HTTP response, server writes events | plain HTTP, auto-reconnect + `Last-Event-ID` built into `EventSource`, works through proxies, cookies are sent | server → client only, text only |
+| WebSockets | own bidirectional protocol after an upgrade | both directions, binary, low overhead | own protocol, no built-in reconnect/resume, more work with proxies and auth |
+
+**Why SSE here:** data only flows server → client (new/deleted comments); writing still uses the normal REST `POST`/`DELETE` with validation and auth. SSE gives reconnect and resume (`Last-Event-ID`) for free and runs over the existing HTTP stack (Vite proxy, nginx, session cookie).
+
+#### Ordering per entity
+- Events of **one** entity (here: the comments of one bear) must arrive in the order they happened – a `deleted` must not arrive before its `created`.
+- Across different bears no global order is needed. The server only guarantees order per stream: one process, events are written in the order they are published; the event id (`createdAt`, `id`) is ordered the same way as the DB query used for catch-up.
+
+#### Slow consumer (backpressure)
+- A client that reads slower than events are produced: `res.write()` buffers in memory → with many slow clients memory grows without limit.
+- Options: check the return value of `res.write()` / `writableLength` and drop the connection above a limit (the client reconnects with `Last-Event-ID` and catches up from the DB); drop or coalesce events for that client; bounded queue per client. The client is never allowed to slow down the producer or other clients.
+
+#### Two API instances
+- `EventEmitter` only exists inside one Node process. With two instances behind a load balancer, a comment posted on instance A only reaches streams connected to A; clients on B see nothing until they reload.
+- Fix: a shared bus all instances subscribe to – e.g. PostgreSQL `LISTEN/NOTIFY` (as for the bear cache in Task 2), Redis Pub/Sub or a message broker. Catch-up via the DB keeps working, since every instance reads the same database.

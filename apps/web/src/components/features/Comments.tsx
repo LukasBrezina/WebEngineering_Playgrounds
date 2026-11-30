@@ -1,10 +1,11 @@
-import React, { type FormEvent, useEffect, useState } from 'react';
+import React, { type FormEvent, useEffect, useRef, useState } from 'react';
 import { Highlight } from './Highlight.js';
 import {
   getComments,
   type Comment,
   deleteComment,
   createComment,
+  subscribeToComments,
 } from '../../api/comments';
 import { errorMessage } from '../../api/api';
 import { type User } from '../../api/auth';
@@ -23,6 +24,8 @@ export function Comments({
   const [name, setName] = useState('');
   const [comment, setComment] = useState('');
   const [error, setError] = useState('');
+  const nextCursorRef = useRef(nextCursor);
+  nextCursorRef.current = nextCursor;
 
   useEffect(() => {
     let stale = false;
@@ -43,6 +46,24 @@ export function Comments({
     };
   }, [bearId]);
 
+  useEffect(
+    () =>
+      subscribeToComments(bearId, {
+        onCreated: (created) => {
+          if (nextCursorRef.current !== null) return;
+          setComments((current) =>
+            current.some((c) => c.id === created.id)
+              ? current
+              : [...current, created]
+          );
+        },
+        onDeleted: (commentId) => {
+          setComments((current) => current.filter((c) => c.id !== commentId));
+        },
+      }),
+    [bearId]
+  );
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
 
@@ -58,7 +79,11 @@ export function Comments({
         comment.trim()
       );
       if (nextCursor === null) {
-        setComments((current) => [...current, newComment]);
+        setComments((current) =>
+          current.some((c) => c.id === newComment.id)
+            ? current
+            : [...current, newComment]
+        );
       }
       setName('');
       setComment('');

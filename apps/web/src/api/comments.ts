@@ -28,6 +28,26 @@ export const getComments = async (
   return (await response.json()) as CommentPage;
 };
 
+// Server-Sent Events for one bear; the browser reconnects itself and sends Last-Event-ID
+export const subscribeToComments = (
+  bearId: string,
+  handlers: {
+    onCreated: (comment: Comment) => void;
+    onDeleted: (commentId: string) => void;
+  }
+): (() => void) => {
+  const source = new EventSource(`${bearCommentsUrl(bearId)}/stream`);
+  source.addEventListener('comment.created', (e) => {
+    handlers.onCreated(JSON.parse(e.data as string) as Comment);
+  });
+  source.addEventListener('comment.deleted', (e) => {
+    handlers.onDeleted((JSON.parse(e.data as string) as { id: string }).id);
+  });
+  return () => {
+    source.close();
+  };
+};
+
 export const createComment = async (
   bearId: string,
   author: string,
