@@ -168,3 +168,43 @@ describe('health', () => {
     expect(res.statusCode).toBe(200);
   });
 });
+
+describe('bear cache', () => {
+  it('makes one upstream call for 50 parallel cold requests and invalidates on refresh', async () => {
+    const bears = createMemoryBearRepository(BEARS);
+    let upstreamCalls = 0;
+    const cached = await buildApp({
+      repos: {
+        bears: {
+          ...bears,
+          list: async (filter) => {
+            upstreamCalls++;
+            return await bears.list(filter);
+          },
+        },
+        comments: createMemoryCommentRepository(),
+        ...createMemoryAuthRepositories(),
+        health: createMemoryHealthCheck(),
+      },
+      corsOrigins: [],
+      logger: false,
+    });
+
+    const responses = await Promise.all(
+      Array.from({ length: 50 }, async () => await cached.inject('/api/bears'))
+    );
+    expect(responses.every((r) => r.statusCode === 200)).toBe(true);
+    expect(upstreamCalls).toBe(1);
+    const metrics = await cached.inject('/metrics');
+    expect(metrics.json<{ bearList: object }>().bearList).toEqual({
+      hits: 49,
+      misses: 1,
+    });
+
+    // a write (seed/refresh) clears the cache -> next request loads again
+    await cached.repos.bears.upsertMany([]);
+    await cached.inject('/api/bears');
+    expect(upstreamCalls).toBe(2);
+    await cached.close();
+  });
+});

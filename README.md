@@ -45,6 +45,7 @@ The project introduces a lot of code smells for you to tackle.
 * **Playground 5, Task 4 (index measurement):** summary below, all commands and details in [PG5_T4_INDEX_MEASUREMENT.md](docs/PG5_T4_INDEX_MEASUREMENT.md).
 * **Playground 5, Task 5 (lost update):** the script `comments-transaction-test.ts`, the results of the naive and the fixed version and the explanation are in [PG5_T5_LOST_UPDATE.md](docs/PG5_T5_LOST_UPDATE.md).
 * **Playground 6, Task 2 (session vs. JWT):** the ADR is below and in [PG6_T2_SESSION_ADR.md](docs/PG6_T2_SESSION_ADR.md).
+* **Playground 7, Task 2 (server-side cache):** measurement below, all details in [PG7_T2_SERVER_CACHE.md](docs/PG7_T2_SERVER_CACHE.md).
 
 ## Libraries beyond the lecture stack
 
@@ -52,6 +53,8 @@ The project introduces a lot of code smells for you to tackle.
 |---|---|
 | `fastify-type-provider-zod` | Connects zod to Fastify: the same zod schemas validate requests, serialize responses, type the route handlers and are turned into the OpenAPI document. Without it, every schema would exist twice (zod plus hand-written JSON Schema) and could drift apart. |
 | `vitest` | Playground 5, Task 3 requires a test suite that runs against the in-memory repositories without a database. Vitest runs TypeScript and ESM directly (no build step, no extra Babel or ts-jest setup, unlike Jest), fits the Vite tooling already used by the web app, and has a Jest-compatible API (`describe`, `it`, `expect`). Together with Fastify's `app.inject()` the tests call the real routes without opening a port. |
+| `lru-cache` | Playground 7, Task 2: in-process cache with TTL and maximum size. Its `fetch()` shares one running load per key, so request coalescing needs no extra code. |
+| `autocannon` (dev) | Playground 7, Task 2: load test for `GET /api/bears` before and after the cache. |
 
 ## Playground 5 – Task 4: Index measurement
 
@@ -108,6 +111,19 @@ Without the index PostgreSQL reads the whole table, filters by `bear_id` and sor
   * The cookie is sent automatically, so CSRF has to be considered (`SameSite=Lax` blocks cross-site POSTs).
   * The session id is not readable from JavaScript, so an XSS attacker cannot steal it, only use it while the page is open.
 
+
+## Playground 7 – Task 2: Server-side cache
+
+Details (cache, invalidation, `/metrics`, proof for 50 parallel cold requests) in [PG7_T2_SERVER_CACHE.md](docs/PG7_T2_SERVER_CACHE.md).
+
+Measurement: `npx autocannon -c 50 -d 10 http://localhost:3000/api/bears` (50 connections, 10 s, API via `npm run dev`, PostgreSQL in Docker, same machine). First run discarded as warm-up, two runs each:
+
+| | Req/s (avg) | p99 latency |
+|---|---|---|
+| Without cache | 7,732 / 8,225 | 20 ms / 17 ms |
+| With cache | 24,807 / 23,635 | 4 ms / 6 ms |
+
+The cache roughly triples the throughput; p99 drops from about 18 ms to about 5 ms because the DB query is skipped.
 
 # Coding Playground Description
 

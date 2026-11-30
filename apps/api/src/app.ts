@@ -25,7 +25,8 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { BearSchema, BearsQuerySchema } from './models/bear.js';
+import { createCache } from './cache/cache.js';
+import { type Bear, BearSchema, BearsQuerySchema } from './models/bear.js';
 import {
   CommentPageSchema,
   CommentSchema,
@@ -39,16 +40,19 @@ import { type Problem, ProblemSchema } from './models/problem.js';
 import {
   LoginSchema,
   RegisterSchema,
+  ROLE_MODERATOR,
   type User,
   UserSchema,
 } from './models/users.js';
 import { assertCanDeleteComment } from './policies/comments.js';
 import {
   ConflictError,
+  ForbiddenError,
   HttpError,
   NotFoundError,
   ServiceUnavailableError,
   UnauthorizedError,
+  UpstreamError,
 } from './errors/errors.js';
 import type { Repositories } from './repositories/types.js';
 import { createCommentService } from './services/comments.js';
@@ -57,6 +61,7 @@ import { createCommentService } from './services/comments.js';
 declare module 'fastify' {
   interface FastifyInstance {
     repos: Repositories;
+    invalidateBearCache: () => void;
   }
 }
 
@@ -69,6 +74,7 @@ export interface AppOptions {
   // behind nginx: client IP from X-Forwarded-For (otherwise all clients share one rate limit)
   trustProxy?: boolean;
   logger?: boolean;
+  fetchUpstreamBears?: () => Promise<Bear[]>;
 }
 
 export type App = FastifyInstance<
@@ -80,6 +86,8 @@ export type App = FastifyInstance<
 >;
 
 const SESSION_COOKIE = 'sid';
+const BEAR_CACHE = { ttl: 60 * 1000, max: 500 }; // 60 s, at most 500 keys (q values / ids)
+const WIKIPEDIA_CACHE = { ttl: 10 * 60 * 1000, max: 1 }; // 10 min, only one key
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 
 const { version } = JSON.parse(
@@ -112,10 +120,45 @@ export async function buildApp({
   secureCookies = false,
   trustProxy = false,
   logger = true,
+  fetchUpstreamBears = async () =>
+    await (await import('./source/bears.js')).fetchBearsFromWikipedia(),
 }: AppOptions): Promise<App> {
   const app = createFastify(logger, trustProxy);
-  // attaches the injected repositories to the Fastify instance (handlers use app.repos)
-  app.decorate('repos', repos);
+
+  // Server-side caches (cache-aside, TTL + max size, request coalescing) ---------------
+  const bearListCache = createCache(
+    async (q) => await repos.bears.list({ q: q === '' ? undefined : q }),
+    BEAR_CACHE
+  );
+  const bearByIdCache = createCache(
+    async (id) => await repos.bears.findById(id),
+    BEAR_CACHE
+  );
+  const wikipediaCache = createCache(
+    async () => await fetchUpstreamBears(),
+    WIKIPEDIA_CACHE
+  );
+
+  const invalidateBearCache = (): void => {
+    bearListCache.clear();
+    bearByIdCache.clear();
+  };
+
+  // attaches the injected repositories to the Fastify instance (handlers use app.repos);
+  // bear reads go through the cache, a write (seed/refresh) invalidates it
+  app.decorate('repos', {
+    ...repos,
+    bears: {
+      list: async ({ q } = {}) => (await bearListCache.get(q ?? '')) ?? [],
+      findById: async (id) => await bearByIdCache.get(id),
+      upsertMany: async (rows) => {
+        await repos.bears.upsertMany(rows);
+        invalidateBearCache();
+      },
+    },
+  });
+  // also called by server.ts when another process (the seed) changes the bears
+  app.decorate('invalidateBearCache', invalidateBearCache);
 
   // validates params/body before the handler runs (failure -> err.validation -> 400)
   // and checks every response against its zod schema before it is sent.
@@ -529,6 +572,54 @@ export async function buildApp({
       if (user === undefined) throw new UnauthorizedError();
       return user;
     }
+  );
+
+  // reloads bears from Wikipedia and invalidates cache
+  app.post(
+    '/api/bears/refresh',
+    {
+      schema: {
+        tags: ['bears'],
+        response: {
+          200: z.object({ count: z.number() }),
+          401: ProblemSchema,
+          403: ProblemSchema,
+          502: ProblemSchema,
+        },
+      },
+    },
+    async (req) => {
+      const user = await requireUser(req);
+      if (user.role !== ROLE_MODERATOR)
+        throw new ForbiddenError('Only a moderator can refresh the bears');
+      const bears = await wikipediaCache.get('bears');
+      if (bears === undefined)
+        throw new UpstreamError('No bears from Wikipedia');
+      await app.repos.bears.upsertMany(bears);
+      return { count: bears.length };
+    }
+  );
+
+  const MetricsSchema = z.object({ hits: z.number(), misses: z.number() });
+  app.get(
+    '/metrics',
+    {
+      schema: {
+        tags: ['health'],
+        response: {
+          200: z.object({
+            bearList: MetricsSchema,
+            bearById: MetricsSchema,
+            wikipedia: MetricsSchema,
+          }),
+        },
+      },
+    },
+    async () => ({
+      bearList: bearListCache.metrics(),
+      bearById: bearByIdCache.metrics(),
+      wikipedia: wikipediaCache.metrics(),
+    })
   );
 
   // demonstration purpose (provoked 500)

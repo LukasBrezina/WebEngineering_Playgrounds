@@ -9,6 +9,7 @@ export interface BearFilter {
 export interface BearRepository {
   list: (filter?: BearFilter) => Promise<Bear[]>;
   findById: (id: string) => Promise<Bear | undefined>;
+  upsertMany: (bears: Bear[]) => Promise<void>; // insert new bears, update existing ones (seed and refresh)
 }
 
 export interface NewComment {

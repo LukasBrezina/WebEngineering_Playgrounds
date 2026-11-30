@@ -27,6 +27,14 @@ export const createMemoryBearRepository = (
       );
     },
     findById: async (id) => bears.find((b) => b.id === id),
+    upsertMany: async (rows) => {
+      for (const bear of rows) {
+        const index = bears.findIndex((b) => b.id === bear.id);
+        if (index === -1) bears.push(bear);
+        else bears[index] = bear;
+      }
+      bears.sort((a, b) => a.name.localeCompare(b.name));
+    },
   };
 };
 

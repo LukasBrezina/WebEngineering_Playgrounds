@@ -14,6 +14,8 @@ import {
   toCommentPage,
 } from './types.js';
 
+export const BEARS_CHANGED_CHANNEL = 'bears_changed';
+
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 type Executor = Database | Transaction;
 
@@ -40,6 +42,26 @@ export const createDrizzleBearRepository = (db: Database): BearRepository => ({
       .where(eq(bears.id, id))
       .limit(1);
     return bear;
+  },
+
+  upsertMany: async (rows) => {
+    if (rows.length === 0) return;
+    const fetchedAt = new Date();
+    await db
+      .insert(bears)
+      .values(rows.map((bear) => ({ ...bear, fetchedAt })))
+      .onConflictDoUpdate({
+        target: bears.id,
+        set: {
+          name: sql`excluded.name`,
+          binomial: sql`excluded.binomial`,
+          imageUrl: sql`excluded.image_url`,
+          range: sql`excluded.range`,
+          fetchedAt: sql`excluded.fetched_at`,
+        },
+      });
+    // tells every running API process (LISTEN in server.ts) to clear its bear cache
+    await db.execute(sql`NOTIFY ${sql.raw(BEARS_CHANGED_CHANNEL)}`);
   },
 });
 

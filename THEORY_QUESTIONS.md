@@ -34,6 +34,9 @@
   - [Task 2](#task-2--login-and-session-with-a-written-decision)
   - [Task 3](#task-3--authorisation-for-comments)
   - [Task 4](#task-4--harden-the-api)
+- [Playground 7](#playground-7)
+  - [Task 1](#task-1--http-caching-with-etags)
+  - [Task 2](#task-2--server-side-cache-for-the-upstream)
 
 # Playground 1
 
@@ -1337,3 +1340,27 @@ curl -I http://localhost:8080/api/bears
 curl -i http://localhost:8080/api/bears
 curl -i -H 'If-None-Match: "<etag from above>"' http://localhost:8080/api/bears   # -> 304
 ```
+
+## Task 2 – Server-side cache for the upstream
+
+### Cache-aside versus read-through, TTL versus event-based invalidation, and the cache stampede problem. When would you move the cache to Redis, and what changes for cache keys and invalidation with several API instances?
+
+#### Cache-aside vs. read-through
+- **Cache-aside:** the application checks the cache itself; on a miss it loads from the DB/upstream and puts the result into the cache. The cache knows nothing about the data source. Used here: `createCache` in `cache/cache.ts`.
+- **Read-through:** the application only talks to the cache; on a miss the cache loads the data itself (it knows the loader). Simpler for the caller, but the cache is coupled to the data source.
+
+#### TTL vs. event-based invalidation
+- **TTL:** an entry expires after a fixed time (60 s for bears). Simple, needs no knowledge of writes, but data can be stale for up to the TTL.
+- **Event-based:** the cache is cleared exactly when the data changes (here: `upsertMany` from the seed or `POST /api/bears/refresh`). Always fresh, but every write path must trigger it; a forgotten path means stale data forever.
+- We use both: event-based (refresh clears the cache directly, the seed in its own process sends `NOTIFY bears_changed`, the API listens), TTL as a safety net if a change is ever missed.
+
+#### Cache stampede
+- A popular entry expires (or the cache is cold) and many requests miss at the same time → all of them hit the DB/upstream at once → overload exactly when the cache is not helping.
+- Fix used here: **request coalescing** – only the first miss loads, the others wait for the same promise (`lru-cache` `fetch()`). 50 parallel cold requests → 1 DB query.
+- Other options: stale-while-revalidate (serve the old value while one request refreshes), random jitter on the TTL.
+
+#### When Redis, and what changes with several instances
+- In-process cache: each API instance has its own copy. With several instances (horizontal scaling) they hold different data, an invalidation only clears one instance, and every instance warms up on its own. Memory is also lost on restart.
+- **Redis:** one shared cache for all instances – move there when there are several instances, the cache must survive restarts, or it gets too big for the process.
+- **Keys:** must be unique and complete across instances, e.g. with a prefix and version: `bears:v1:list:q=bear`, `bears:v1:id:u-arctos`. Everything that changes the response must be part of the key.
+- **Invalidation:** a `DEL` (or a version bump of the key prefix) in Redis reaches all instances at once. If an in-process cache is kept in front of Redis, instances must be told via pub/sub. Coalescing across instances needs a lock (e.g. `SET key NX PX`), otherwise each instance still makes one upstream call.
