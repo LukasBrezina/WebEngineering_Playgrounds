@@ -2,13 +2,14 @@ import Fastify, {
   type FastifyBaseLogger,
   type FastifyError,
   type FastifyInstance,
+  type FastifyReply,
   type FastifyRequest,
   type RawReplyDefaultExpression,
   type RawRequestDefaultExpression,
   type RawServerDefault,
 } from 'fastify';
 import { readFileSync } from 'node:fs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -150,9 +151,10 @@ export async function buildApp({
   });
   await app.register(swaggerUi, { routePrefix: '/api/docs' });
 
-  // runs first for every request -> puts the request id into the x-request-id header.
+  // runs first for every request -> puts the request id into the x-request-id header & and per default do not cache
   app.addHook('onRequest', async (req, reply) => {
     void reply.header('x-request-id', req.id);
+    void reply.header('cache-control', 'private, no-store');
   });
 
   app.setNotFoundHandler(async (req) => {
@@ -229,6 +231,25 @@ export async function buildApp({
 
   const BearParams = z.object({ id: z.string() });
 
+  // Cache-Control + ETag (hash of the body); matching If-None-Match -> 304 without body (no new data available)
+  const sendCacheable = async <T>(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    data: T
+  ): Promise<T | FastifyReply> => {
+    const etag = `"${createHash('sha1').update(JSON.stringify(data)).digest('base64url')}"`;
+    void reply
+      .header('cache-control', 'public, max-age=60, stale-while-revalidate=300')
+      .header('etag', etag);
+    const ifNoneMatch = req.headers['if-none-match'];
+    if (
+      ifNoneMatch !== undefined &&
+      ifNoneMatch.split(',').some((tag) => tag.trim() === etag)
+    )
+      return await reply.code(304).send();
+    return data;
+  };
+
   const HealthSchema = z.object({
     status: z.literal('ok'),
     version: z.string(),
@@ -285,10 +306,15 @@ export async function buildApp({
         response: { 200: z.array(BearSchema), 400: ProblemSchema },
       },
     },
-    async ({ query }) =>
-      await app.repos.bears.list({
-        q: query.q === undefined || query.q === '' ? undefined : query.q,
-      })
+    async (req, reply) => {
+      const bears = await app.repos.bears.list({
+        q:
+          req.query.q === undefined || req.query.q === ''
+            ? undefined
+            : req.query.q,
+      });
+      return await sendCacheable(req, reply, bears);
+    }
   );
 
   app.get(
@@ -300,10 +326,10 @@ export async function buildApp({
         response: { 200: BearSchema, 404: ProblemSchema },
       },
     },
-    async ({ params }) => {
-      const bear = await app.repos.bears.findById(params.id);
+    async (req, reply) => {
+      const bear = await app.repos.bears.findById(req.params.id);
       if (bear === undefined) throw new NotFoundError('Bear');
-      return bear;
+      return await sendCacheable(req, reply, bear);
     }
   );
 

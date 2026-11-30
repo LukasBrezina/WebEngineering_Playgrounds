@@ -1303,3 +1303,37 @@ Security headers set by `@fastify/helmet` on every API response (CSP, HSTS, nosn
 ```bash
 curl -I http://localhost:8080/api/bears
 ```
+# Playground 7
+
+## Task 1 – HTTP caching with ETags
+
+### Freshness versus validation, private versus public caches, `no-store` versus `no-cache`, and what `Vary` is for. Map the client-side strategies from the PWA unit (cache first, network first, stale-while-revalidate) to server headers.
+
+#### Freshness vs. validation
+- **Freshness:** `max-age=60` → for 60 s the cache answers itself, no request to the server at all.
+- **Validation:** after that the cache asks the server with `If-None-Match: <etag>`. Same ETag → `304 Not Modified` with empty body (only headers travel), otherwise `200` with the new body and a new ETag.
+- Our ETag is a SHA-1 hash of the JSON body, so any data change automatically produces a new ETag.
+
+#### Private vs. public caches
+- **Private cache:** the browser of one user. May store personal data.
+- **Public / shared cache:** proxy, CDN, nginx. One stored response is served to many users → must never contain user-specific data.
+- `public` on `/api/bears` and `/api/bears/:id` (same for everyone). Everything else (comments, `/api/auth/*`, errors) gets `private, no-store` by default, so a response with a session cookie can never be stored by a shared cache.
+
+#### `no-store` vs. `no-cache`
+- `no-store`: never write the response to any cache.
+- `no-cache`: may be stored, but must be revalidated with the server before every use (304 or 200).
+
+#### `Vary`
+- Tells a cache which request headers change the response, so it stores one variant per value (e.g. `Vary: Origin` from CORS, `Vary: Accept-Encoding` for gzip). Without it a cache could serve a response meant for another origin/encoding.
+
+#### PWA strategies → server headers
+| Client strategy (Service Worker) | Server header |
+|---|---|
+| Cache first | long `max-age` (e.g. `max-age=31536000, immutable` for hashed assets) |
+| Network first | `no-cache` + `ETag` (always ask, 304 if unchanged) |
+| Stale-while-revalidate | `max-age=60, stale-while-revalidate=300` (serve the old copy, refresh in the background) |
+
+```bash
+curl -i http://localhost:8080/api/bears
+curl -i -H 'If-None-Match: "<etag from above>"' http://localhost:8080/api/bears   # -> 304
+```
