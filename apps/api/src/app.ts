@@ -441,6 +441,9 @@ export async function buildApp({
         text: req.body.text,
       });
       commentEvents.publish(commentCreated(comment));
+      await app.repos.jobs.enqueue('moderate-comment', {
+        commentId: comment.id,
+      });
       return await reply
         .code(201)
         .header('Location', `/api/comments/${comment.id}`)

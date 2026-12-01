@@ -6,6 +6,7 @@ import {
   createDrizzleBearRepository,
   createDrizzleCommentRepository,
   createDrizzleHealthCheck,
+  createDrizzleJobRepository,
   createDrizzleSessionRepository,
   createDrizzleUserRepository,
 } from './repositories/drizzle.js';
@@ -16,6 +17,7 @@ const app = await buildApp({
     comments: createDrizzleCommentRepository(db),
     users: createDrizzleUserRepository(db),
     sessions: createDrizzleSessionRepository(db),
+    jobs: createDrizzleJobRepository(db),
     health: createDrizzleHealthCheck(db),
   },
   corsOrigins: config.CORS_ORIGINS,

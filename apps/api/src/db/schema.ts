@@ -5,6 +5,7 @@ import {
   uuid,
   index,
   integer,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 
 export const bears = pgTable('bears', {
@@ -66,4 +67,23 @@ export const comments = pgTable(
   (t) => [
     index('comments_bear_id_created_at_id_idx').on(t.bearId, t.createdAt, t.id),
   ]
+);
+
+// job queue (Playground 7, Task 4)
+export const jobs = pgTable(
+  'jobs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    type: text('type').notNull(),
+    payload: jsonb('payload').notNull().default({}),
+    status: text('status').notNull().default('pending'), // pending | running | done | dead
+    attempts: integer('attempts').notNull().default(0),
+    runAt: timestamp('run_at', { withTimezone: true }).notNull().defaultNow(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index('jobs_status_run_at_idx').on(t.status, t.runAt)]
 );

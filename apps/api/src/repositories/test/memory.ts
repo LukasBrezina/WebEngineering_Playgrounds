@@ -7,6 +7,7 @@ import {
   type CommentKey,
   type CommentRepository,
   type HealthCheck,
+  type JobRepository,
   type NewSession,
   type ReportState,
   type SessionRepository,
@@ -137,3 +138,16 @@ export const createMemoryAuthRepositories = (): {
 export const createMemoryHealthCheck = (): HealthCheck => ({
   ping: async () => {},
 });
+
+export const createMemoryJobRepository = (): JobRepository & {
+  enqueued: Array<{ type: string; payload: Record<string, unknown> }>;
+} => {
+  const enqueued: Array<{ type: string; payload: Record<string, unknown> }> =
+    [];
+  return {
+    enqueued,
+    enqueue: async (type, payload) => {
+      enqueued.push({ type, payload });
+    },
+  };
+};

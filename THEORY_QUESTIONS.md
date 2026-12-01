@@ -38,6 +38,7 @@
   - [Task 1](#task-1--http-caching-with-etags)
   - [Task 2](#task-2--server-side-cache-for-the-upstream)
   - [Task 3](#task-3--live-comments-with-server-sent-events)
+  - [Task 4](#task-4--background-jobs-with-a-postgresql-queue)
 
 # Playground 1
 
@@ -1399,3 +1400,38 @@ curl -i -H 'If-None-Match: "<etag from above>"' http://localhost:8080/api/bears 
 #### Two API instances
 - `EventEmitter` only exists inside one Node process. With two instances behind a load balancer, a comment posted on instance A only reaches streams connected to A; clients on B see nothing until they reload.
 - Fix: a shared bus all instances subscribe to – e.g. PostgreSQL `LISTEN/NOTIFY` (as for the bear cache in Task 2), Redis Pub/Sub or a message broker. Catch-up via the DB keeps working, since every instance reads the same database.
+
+## Task 4 – Background jobs with a PostgreSQL queue
+
+### Why not do the work in the request? Explain at-least-once versus at-most-once delivery, why `SKIP LOCKED` is needed, what a visibility timeout is, and when you would switch to a broker such as Redis with BullMQ or RabbitMQ.
+
+#### Implementation in short
+- Table `jobs` (migration `0006_jobs`): `id`, `type`, `payload` (jsonb), `status` (`pending` → `running` → `done` / `dead`), `attempts`, `run_at`, `locked_at`, `last_error`.
+- `POST /api/bears/:id/comments` enqueues `moderate-comment`; the worker (`src/worker.ts`, `npm run worker`, Compose service `worker`) hides the comment (`hidden_at`) if it contains a word from the block list (`jobs/handlers.ts`).
+- Claim: `UPDATE jobs SET status = 'running', locked_at = now() WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)`, committed right away.
+- Failure: `attempts + 1`, `last_error`, `run_at = now() + 2^attempts s` (2 s, 4 s); after the third failure `dead`.
+- Worker killed during a job: the job stays `running`; after the visibility timeout (30 s) another worker takes it again and finishes it.
+
+#### Why not in the request?
+- The client waits for work it doesn't need to wait for → slow responses, and a timeout of the client would cancel or repeat the work.
+- If the work fails (external service down, bug), the request fails too, although the comment itself was saved fine. A job can be retried later on its own.
+- Load peaks: jobs are processed at the speed of the workers, the API stays fast. Workers can be scaled separately.
+
+#### At-least-once vs. at-most-once
+- **At-most-once:** a job is never run twice, but may be lost (e.g. mark as done before running it, then crash).
+- **At-least-once:** a job is never lost, but may run more than once (crash after the work, before `done` is saved → it runs again after the visibility timeout).
+- Our queue is **at-least-once**. Therefore handlers must be **idempotent**: `moderate-comment` only sets `hidden_at` if it is still `NULL`, running it twice changes nothing.
+- "Exactly once" is not possible over a network in general; it is at-least-once + idempotent handlers.
+
+#### Why `SKIP LOCKED`
+- Without it: two workers run the same `SELECT … FOR UPDATE` → the second one waits for the lock of the first one, then gets the same (already taken) row or blocks → no parallelism, or the same job twice without `FOR UPDATE`.
+- With `SKIP LOCKED`: rows locked by another transaction are skipped, every worker immediately gets a different free job. Tested: 2 workers, 30 jobs, no job started twice.
+
+#### Visibility timeout
+- A claimed job is "invisible" to other workers for a while (`status = 'running'`, `locked_at`). If the worker does not finish it within that time (crash, `kill -9`), the job becomes visible again and another worker takes it (here: `locked_at < now() - 30 s`).
+- Too short: a slow but healthy job is taken a second time. Too long: a crashed job waits long before it is retried.
+
+#### When to switch to a broker (Redis/BullMQ, RabbitMQ)
+- PostgreSQL is enough while the job volume is moderate and transactions with the business data matter (job and data in the same database).
+- Switch when: very many jobs per second (polling and row locks load the DB), push instead of polling, features like priorities, rate limiting per queue, delayed/repeating jobs, dashboards (BullMQ), or routing/fan-out between several services (RabbitMQ).
+- Price: one more system to run and monitor, and job + data are no longer in one transaction (outbox pattern needed).

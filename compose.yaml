@@ -43,6 +43,16 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-web}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-web}
+    command: ['node', 'dist/worker.js']
+    depends_on:
+      api:
+        condition: service_healthy
   web:
     build:
       context: .

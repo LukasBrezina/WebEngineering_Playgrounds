@@ -7,6 +7,7 @@ import {
   createMemoryCommentRepository,
   createMemoryHealthCheck,
   createMemoryAuthRepositories,
+  createMemoryJobRepository,
 } from './repositories/test/memory.js';
 
 const BEARS: Bear[] = [
@@ -34,6 +35,7 @@ beforeEach(async () => {
       bears: createMemoryBearRepository(BEARS),
       comments: createMemoryCommentRepository(),
       ...createMemoryAuthRepositories(),
+      jobs: createMemoryJobRepository(),
       health: createMemoryHealthCheck(),
     },
     corsOrigins: [],
@@ -184,6 +186,7 @@ describe('bear cache', () => {
         },
         comments: createMemoryCommentRepository(),
         ...createMemoryAuthRepositories(),
+        jobs: createMemoryJobRepository(),
         health: createMemoryHealthCheck(),
       },
       corsOrigins: [],

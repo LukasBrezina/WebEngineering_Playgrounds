@@ -46,6 +46,7 @@ The project introduces a lot of code smells for you to tackle.
 * **Playground 5, Task 5 (lost update):** the script `comments-transaction-test.ts`, the results of the naive and the fixed version and the explanation are in [PG5_T5_LOST_UPDATE.md](docs/PG5_T5_LOST_UPDATE.md).
 * **Playground 6, Task 2 (session vs. JWT):** the ADR is below and in [PG6_T2_SESSION_ADR.md](docs/PG6_T2_SESSION_ADR.md).
 * **Playground 7, Task 2 (server-side cache):** measurement below, all details in [PG7_T2_SERVER_CACHE.md](docs/PG7_T2_SERVER_CACHE.md).
+* **Playground 7, Task 4 (job queue):** how to test it locally is in [PG7_T4_JOBS_TESTING.md](docs/PG7_T4_JOBS_TESTING.md).
 
 ## Libraries beyond the lecture stack
 

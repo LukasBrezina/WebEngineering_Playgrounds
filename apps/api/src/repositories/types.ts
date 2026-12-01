@@ -86,6 +86,10 @@ export interface SessionRepository {
   delete: (sessionId: string) => Promise<void>;
 }
 
+export interface JobRepository {
+  enqueue: (type: string, payload: Record<string, unknown>) => Promise<void>;
+}
+
 export interface HealthCheck {
   ping: () => Promise<void>;
 }
@@ -95,6 +99,7 @@ export interface Repositories {
   comments: CommentRepository;
   users: UserRepository;
   sessions: SessionRepository;
+  jobs: JobRepository;
   health: HealthCheck;
 }
 

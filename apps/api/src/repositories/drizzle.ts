@@ -1,13 +1,14 @@
 import { and, asc, eq, gt, ilike, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../db.js';
-import { bears, comments, sessions, users } from '../db/schema.js';
+import { bears, comments, jobs, sessions, users } from '../db/schema.js';
 import type { Comment } from '../models/comments.js';
 import type { User } from '../models/users.js';
 import {
   type BearRepository,
   type CommentRepository,
   type HealthCheck,
+  type JobRepository,
   type ReportState,
   type SessionRepository,
   type UserRepository,
@@ -227,5 +228,11 @@ export const createDrizzleSessionRepository = (
 export const createDrizzleHealthCheck = (db: Database): HealthCheck => ({
   ping: async () => {
     await db.execute(sql`SELECT 1`);
+  },
+});
+
+export const createDrizzleJobRepository = (db: Database): JobRepository => ({
+  enqueue: async (type, payload) => {
+    await db.insert(jobs).values({ type, payload });
   },
 });
