@@ -39,6 +39,7 @@
   - [Task 2](#task-2--server-side-cache-for-the-upstream)
   - [Task 3](#task-3--live-comments-with-server-sent-events)
   - [Task 4](#task-4--background-jobs-with-a-postgresql-queue)
+  - [Task 5](#task-5--idempotency-end-to-end)
 
 # Playground 1
 
@@ -1435,3 +1436,30 @@ curl -i -H 'If-None-Match: "<etag from above>"' http://localhost:8080/api/bears 
 - PostgreSQL is enough while the job volume is moderate and transactions with the business data matter (job and data in the same database).
 - Switch when: very many jobs per second (polling and row locks load the DB), push instead of polling, features like priorities, rate limiting per queue, delayed/repeating jobs, dashboards (BullMQ), or routing/fan-out between several services (RabbitMQ).
 - Price: one more system to run and monitor, and job + data are no longer in one transaction (outbox pattern needed).
+
+## Task 5 – Idempotency end to end
+
+### Why is exactly-once delivery impossible end to end, and how do idempotent operations give the same guarantee in practice? Connect this to the idempotent HTTP methods from Playground 4 and to the retries in Task 4.
+
+#### Implementation in short
+- `POST /api/bears/:id/comments` accepts `Idempotency-Key`. Table `idempotency_keys` (migration `0007`): primary key (`user_id`, `key`), `fingerprint` (SHA-256 of bear id + body), `response` (the stored comment).
+- One transaction: insert key → insert comment → store response. A concurrent request with the same key waits at the key insert until the first transaction commits, then gets the conflict and returns the stored response.
+- Same key + same request → the stored 201 (no new comment, no second event or job). Same key + different request → 422.
+- Test: `npm run idempotency:test -w apps/api` (20 concurrent POSTs with one key) → 20 × 201, all identical, 1 comment; same key with another body → 422.
+- Job: `moderate-comment` only sets `hidden_at` if it is still `NULL` → running it again changes nothing.
+
+#### Why exactly-once is impossible
+- Client and server only communicate over messages that can be lost. If the client gets no answer, it cannot know whether the request was lost (nothing happened) or the response was lost (it already happened).
+- It has two choices: not retry → maybe lost (**at-most-once**), or retry → maybe twice (**at-least-once**). No protocol can tell the two cases apart for sure (two generals problem).
+
+#### Idempotency as the practical answer
+- Choose at-least-once (retry until there is an answer) and make the operation **idempotent**: executing it twice has the same effect as once.
+- "Effectively once" = at-least-once delivery + idempotent processing. The duplicate still arrives, but it does not change anything.
+
+#### Connection to Playground 4 (HTTP methods)
+- `GET`, `PUT`, `DELETE` are idempotent by definition: repeating them gives the same server state, so clients and proxies may retry them safely.
+- `POST` is not idempotent: a retry after a timeout creates a second comment. The `Idempotency-Key` makes this one POST idempotent: the client sends the same key on every retry, the server recognises it and answers with the stored result.
+
+#### Connection to Task 4 (retries)
+- The job queue is at-least-once: a job of a crashed worker is run again after the visibility timeout, a failed job is retried with backoff. The same job can therefore run twice.
+- So every handler must be idempotent: `moderate-comment` only hides the comment if `hidden_at IS NULL`; a second run finds it already hidden and does nothing.

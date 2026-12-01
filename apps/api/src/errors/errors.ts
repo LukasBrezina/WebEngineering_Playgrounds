@@ -32,6 +32,11 @@ export class ConflictError extends HttpError {
     super(409, 'Conflict', detail);
   }
 }
+export class UnprocessableEntityError extends HttpError {
+  constructor(detail: string) {
+    super(422, 'Unprocessable Entity', detail);
+  }
+}
 export class UpstreamError extends HttpError {
   constructor(detail = 'Upstream request failed') {
     super(502, 'Bad Gateway', detail);

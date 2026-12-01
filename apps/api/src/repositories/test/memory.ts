@@ -47,6 +47,10 @@ const compareKey = (a: CommentKey, b: CommentKey): number =>
 export const createMemoryCommentRepository = (): CommentRepository => {
   const comments = new Map<string, Comment>();
   const reports = new Map<string, ReportState>();
+  const idempotency = new Map<
+    string,
+    { fingerprint: string; comment: Comment }
+  >();
 
   const findReportState = async (
     id: string
@@ -74,6 +78,17 @@ export const createMemoryCommentRepository = (): CommentRepository => {
       };
       comments.set(comment.id, comment);
       return comment;
+    },
+
+    createIdempotent: async ({ userId, key, fingerprint, input }) => {
+      const stored = idempotency.get(`${userId}:${key}`);
+      if (stored !== undefined)
+        return stored.fingerprint === fingerprint
+          ? { kind: 'replay', comment: stored.comment }
+          : { kind: 'mismatch' };
+      const comment = await repository.create(input);
+      idempotency.set(`${userId}:${key}`, { fingerprint, comment });
+      return { kind: 'created', comment };
     },
 
     findById: async (id) => comments.get(id),

@@ -61,6 +61,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
   UnauthorizedError,
+  UnprocessableEntityError,
   UpstreamError,
 } from './errors/errors.js';
 import type { Repositories } from './repositories/types.js';
@@ -182,7 +183,7 @@ export async function buildApp({
     origin: corsOrigins, // fixed list, never '*'
     credentials: true, // allowed origins may send the session cookie and read the response; never with origin '*'
     methods: ['GET', 'POST', 'DELETE'],
-    allowedHeaders: ['content-type', 'x-request-id'],
+    allowedHeaders: ['content-type', 'x-request-id', 'idempotency-key'],
     exposedHeaders: ['x-request-id', 'location'],
     maxAge: 600,
   });
@@ -428,18 +429,46 @@ export async function buildApp({
           400: ProblemSchema,
           401: ProblemSchema,
           404: ProblemSchema,
+          422: ProblemSchema,
         },
       },
     },
     async (req, reply) => {
       const user = await requireUser(req);
       await requireBear(req.params.id);
-      const comment = await app.repos.comments.create({
+      const input = {
         bearId: req.params.id,
         author: req.body.author,
         authorId: user.id,
         text: req.body.text,
-      });
+      };
+      const key = req.headers['idempotency-key'];
+
+      let comment;
+      if (typeof key === 'string' && key !== '') {
+        const fingerprint = createHash('sha256')
+          .update(JSON.stringify({ bearId: req.params.id, body: req.body }))
+          .digest('hex');
+        const result = await app.repos.comments.createIdempotent({
+          userId: user.id,
+          key,
+          fingerprint,
+          input,
+        });
+        if (result.kind === 'mismatch')
+          throw new UnprocessableEntityError(
+            'Idempotency-Key was already used with a different request'
+          );
+        comment = result.comment;
+        if (result.kind === 'replay')
+          return await reply
+            .code(201)
+            .header('Location', `/api/comments/${comment.id}`)
+            .send(comment);
+      } else {
+        comment = await app.repos.comments.create(input);
+      }
+
       commentEvents.publish(commentCreated(comment));
       await app.repos.jobs.enqueue('moderate-comment', {
         commentId: comment.id,

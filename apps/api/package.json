@@ -17,6 +17,7 @@
     "db:seed:comments": "tsx --env-file-if-exists=../../.env src/db/seed-comments.ts",
     "worker": "tsx --env-file-if-exists=../../.env src/worker.ts",
     "jobs:enqueue": "tsx --env-file-if-exists=../../.env src/scripts/enqueue-job.ts",
+    "idempotency:test": "tsx --env-file-if-exists=../../.env src/scripts/idempotency-test.ts",
     "comments:transaction-test": "tsx --env-file-if-exists=../../.env src/scripts/comments-transaction-test.ts"
   },
   "dependencies": {

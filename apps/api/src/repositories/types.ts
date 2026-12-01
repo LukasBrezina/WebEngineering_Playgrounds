@@ -40,12 +40,26 @@ export interface ReportState {
   hiddenAt: Date | null;
 }
 
+export interface IdempotentCreate {
+  userId: string;
+  key: string;
+  fingerprint: string;
+  input: NewComment;
+}
+
+// created -> new comment
+// replay -> stored response
+// mismatch -> same key with a different request
+export type IdempotentResult =
+  { kind: 'created' | 'replay'; comment: Comment } | { kind: 'mismatch' };
+
 export interface CommentRepository {
   listByBear: (
     bearId: string,
     page: CommentPageRequest
   ) => Promise<CommentPageResult>;
   create: (input: NewComment) => Promise<Comment>;
+  createIdempotent: (request: IdempotentCreate) => Promise<IdempotentResult>;
   findById: (id: string) => Promise<Comment | undefined>;
   delete: (id: string) => Promise<boolean>;
   findReportState: (id: string) => Promise<ReportState | undefined>;

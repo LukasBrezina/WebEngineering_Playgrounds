@@ -1,7 +1,14 @@
 import { and, asc, eq, gt, ilike, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../db.js';
-import { bears, comments, jobs, sessions, users } from '../db/schema.js';
+import {
+  bears,
+  comments,
+  idempotencyKeys,
+  jobs,
+  sessions,
+  users,
+} from '../db/schema.js';
 import type { Comment } from '../models/comments.js';
 import type { User } from '../models/users.js';
 import {
@@ -109,6 +116,31 @@ export const createDrizzleCommentRepository = (
     const [row] = await db.insert(comments).values(input).returning();
     return toComment(row);
   },
+
+  createIdempotent: async ({ userId, key, fingerprint, input }) =>
+    await db.transaction(async (tx) => {
+      const sameKey = and(
+        eq(idempotencyKeys.userId, userId),
+        eq(idempotencyKeys.key, key)
+      );
+      const [inserted] = await tx
+        .insert(idempotencyKeys)
+        .values({ userId, key, fingerprint })
+        .onConflictDoNothing()
+        .returning({ key: idempotencyKeys.key });
+      if (inserted === undefined) {
+        const [stored] = await tx.select().from(idempotencyKeys).where(sameKey);
+        if (stored.fingerprint !== fingerprint) return { kind: 'mismatch' };
+        return { kind: 'replay', comment: stored.response as Comment };
+      }
+      const [row] = await tx.insert(comments).values(input).returning();
+      const comment = toComment(row);
+      await tx
+        .update(idempotencyKeys)
+        .set({ response: comment })
+        .where(sameKey);
+      return { kind: 'created', comment };
+    }),
 
   findById: async (id) => {
     if (!isUuid(id)) return undefined;

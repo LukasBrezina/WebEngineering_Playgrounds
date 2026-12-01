@@ -5,6 +5,7 @@ import {
   uuid,
   index,
   integer,
+  primaryKey,
   jsonb,
 } from 'drizzle-orm/pg-core';
 
@@ -86,4 +87,20 @@ export const jobs = pgTable(
       .defaultNow(),
   },
   (t) => [index('jobs_status_run_at_idx').on(t.status, t.runAt)]
+);
+
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    response: jsonb('response'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.key] })]
 );
